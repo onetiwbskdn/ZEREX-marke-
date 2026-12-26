@@ -4,7 +4,7 @@ from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-BOT_TOKEN = "9156490198:AAG499pdX8QGi_wRnxGIo0l05AlFL0c-xEg"
+BOT_TOKEN = "9181791749:AAEsMgmrVdYFk3yh1evSGkTUlYll4hZy2rM"
 ADMIN_GROUP_ID = -1005970546505
 ADMIN_IDS = {9094224169, 8666377784, 7642906793}
 
