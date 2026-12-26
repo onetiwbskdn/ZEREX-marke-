@@ -4,7 +4,7 @@ from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-BOT_TOKEN = "9181791749:AAEsMgmrVdYFk3yh1evSGkTUlYll4hZy2rM"
+BOT_TOKEN = "9083791160:AAG1fTxlCZwn6PSOeMUYqQqAazFBTHxwbe0"
 ADMIN_GROUP_ID = -1005970546505
 ADMIN_IDS = {9094224169, 8666377784, 7642906793}
 
@@ -34,8 +34,7 @@ cur.execute("""CREATE TABLE IF NOT EXISTS users(
     username TEXT,
     currency TEXT DEFAULT 'RU',
     balance_ru REAL DEFAULT 0,
-    balance_by REAL DEFAULT 0,
-    gold_balance REAL DEFAULT 0
+    balance_by REAL DEFAULT 0
 )""")
 cur.execute("""CREATE TABLE IF NOT EXISTS orders(
     oid TEXT PRIMARY KEY,
@@ -56,13 +55,12 @@ cur.execute("""CREATE TABLE IF NOT EXISTS tickets(
     text TEXT,
     status TEXT DEFAULT 'open'
 )""")
+cur.execute("""CREATE TABLE IF NOT EXISTS bot_stock(
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    gold REAL DEFAULT 0
+)""")
+cur.execute("INSERT OR IGNORE INTO bot_stock(id, gold) VALUES(1, 0)")
 conn.commit()
-
-try:
-    cur.execute("ALTER TABLE users ADD COLUMN gold_balance REAL DEFAULT 0")
-    conn.commit()
-except Exception:
-    pass
 
 def ensure_user(uid, username=""):
     cur.execute("SELECT uid FROM users WHERE uid=?", (uid,))
@@ -71,12 +69,12 @@ def ensure_user(uid, username=""):
         conn.commit()
 
 def get_user(uid):
-    cur.execute("SELECT currency, balance_ru, balance_by, gold_balance FROM users WHERE uid=?", (uid,))
+    cur.execute("SELECT currency, balance_ru, balance_by FROM users WHERE uid=?", (uid,))
     row = cur.fetchone()
     if not row:
         ensure_user(uid)
-        row = ("RU", 0.0, 0.0, 0.0)
-    return {"currency": row[0], "balance_ru": row[1], "balance_by": row[2], "gold_balance": row[3]}
+        row = ("RU", 0.0, 0.0)
+    return {"currency": row[0], "balance_ru": row[1], "balance_by": row[2]}
 
 def set_currency(uid, code):
     cur.execute("UPDATE users SET currency=? WHERE uid=?", (code, uid))
@@ -94,12 +92,13 @@ def update_balance(uid, amount):
         cur.execute("UPDATE users SET balance_by = balance_by + ? WHERE uid=?", (amount, uid))
     conn.commit()
 
-def get_gold_balance(uid):
-    return get_user(uid)["gold_balance"]
+def get_stock():
+    cur.execute("SELECT gold FROM bot_stock WHERE id=1")
+    row = cur.fetchone()
+    return row[0] if row else 0.0
 
-def update_gold_balance(uid, amount):
-    ensure_user(uid)
-    cur.execute("UPDATE users SET gold_balance = gold_balance + ? WHERE uid=?", (amount, uid))
+def update_stock(delta):
+    cur.execute("UPDATE bot_stock SET gold = gold + ? WHERE id=1", (delta,))
     conn.commit()
 
 def next_oid():
@@ -162,12 +161,8 @@ def text_menu(uid):
         "ZYREX MARKET\n\n"
         "Добро пожаловать! Выберите раздел:\n\n"
         f"Валюта: {label}\n"
-        f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
-        f"Голда на балансе: {u['gold_balance']:.2f}"
+        f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}"
     )
-
-async def is_admin(message: types.Message) -> bool:
-    return message.from_user.id in ADMIN_IDS or message.chat.id == ADMIN_GROUP_ID
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
@@ -219,21 +214,24 @@ async def cmd_pop(message: types.Message):
     if message.from_user.id not in ADMIN_IDS:
         return
     parts = message.text.split()
-    if len(parts) < 3:
-        await message.answer("Использование в группе: /pop ID СУММА_ГОЛДЫ")
+    if len(parts) < 2:
+        await message.answer("Использование: /pop СУММА_ГОЛДЫ")
         return
     try:
-        target_uid = int(parts[1])
-        amount = float(parts[2])
+        amount = float(parts[1])
     except Exception:
-        await message.answer("Ошибка в аргументах. /pop ID СУММА_ГОЛДЫ")
+        await message.answer("Сумма должна быть числом.")
         return
-    update_gold_balance(target_uid, amount)
-    await message.answer(f"✅ Начислено {amount:.2f} голды пользователю {target_uid}.")
-    try:
-        await bot.send_message(target_uid, f"✅ Вам начислено {amount:.2f} голды на баланс.")
-    except Exception:
-        pass
+    update_stock(amount)
+    await message.answer(f"✅ Склад пополнен на {amount:.2f} голды. Всего на складе: {get_stock():.2f}")
+
+@dp.message(Command("stock"))
+async def cmd_stock(message: types.Message):
+    if message.chat.id != ADMIN_GROUP_ID:
+        return
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await message.answer(f"📦 Голды на складе: {get_stock():.2f}")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
@@ -241,9 +239,10 @@ async def cmd_reset(message: types.Message):
         return
     if message.from_user.id not in ADMIN_IDS:
         return
-    cur.execute("UPDATE users SET balance_ru=0, balance_by=0, gold_balance=0")
+    cur.execute("UPDATE users SET balance_ru=0, balance_by=0")
+    cur.execute("UPDATE bot_stock SET gold=0 WHERE id=1")
     conn.commit()
-    await message.answer("✅ Все балансы обнулены.")
+    await message.answer("✅ Все балансы и склад обнулены.")
 
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
@@ -251,7 +250,7 @@ async def cmd_stats(message: types.Message):
         return
     cur.execute("SELECT COUNT(*) FROM users"); users = cur.fetchone()[0]
     cur.execute("SELECT COUNT(*) FROM orders"); orders = cur.fetchone()[0]
-    await message.answer(f"📊 Статистика\n\n👥 Пользователей: {users}\n🧾 Заказов: {orders}")
+    await message.answer(f"📊 Статистика\n\n👥 Пользователей: {users}\n🧾 Заказов: {orders}\n📦 На складе: {get_stock():.2f} голды")
 
 @dp.message(Command("orders"))
 async def cmd_orders(message: types.Message):
@@ -292,7 +291,6 @@ async def cb_handler(callback: types.CallbackQuery):
             f"100 голды — {price_for_gold(100, u['currency']):.2f} {label}\n"
             f"200 голды — {price_for_gold(200, u['currency']):.2f} {label}\n"
             f"500 голды — {price_for_gold(500, u['currency']):.2f} {label}\n\n"
-            f"Ваш баланс голды: {u['gold_balance']:.2f}\n\n"
             "Выберите пакет:"
         )
         await callback.message.edit_text(text, reply_markup=catalog_kb())
@@ -313,11 +311,11 @@ async def cb_handler(callback: types.CallbackQuery):
         gold = int(code)
         price = price_for_gold(gold, cur_code)
 
-        if u["gold_balance"] < gold:
-            await callback.answer("Недостаточно голды на балансе.", show_alert=True)
+        if get_stock() < gold:
+            await callback.answer("На складе недостаточно голды. Ожидайте пополнения.", show_alert=True)
             return
 
-        update_gold_balance(uid, -gold)
+        update_stock(-gold)
         oid = next_oid()
         cur.execute(
             "INSERT INTO orders(oid, uid, username, type, item, amount, price, currency, status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -338,8 +336,7 @@ async def cb_handler(callback: types.CallbackQuery):
         label = "Российские рубли" if u["currency"] == "RU" else "Белорусские рубли"
         text = (
             f"👤 Профиль\n\nID: {uid}\nUsername: @{callback.from_user.username or 'нет'}\n"
-            f"Валюта: {label}\nБаланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
-            f"Голда на балансе: {u['gold_balance']:.2f}"
+            f"Валюта: {label}\nБаланс: {get_balance(uid):.2f} {currency_label(u['currency'])}"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Изменить валюту", callback_data="change_currency")],
@@ -402,10 +399,10 @@ async def text_handler(message: types.Message):
         u = get_user(uid)
         cur_code = u["currency"]
         price = price_for_gold(gold, cur_code)
-        if u["gold_balance"] < gold:
-            await message.answer("❌ Недостаточно голды на балансе.")
+        if get_stock() < gold:
+            await message.answer("❌ На складе недостаточно голды.")
             return
-        update_gold_balance(uid, -gold)
+        update_stock(-gold)
         oid = next_oid()
         cur.execute(
             "INSERT INTO orders(oid, uid, username, type, item, amount, price, currency, status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -459,7 +456,8 @@ async def photo_handler(message: types.Message):
             file_id,
             caption=(
                 f"🛒 ЗАКАЗ {oid}\nПользователь: @{row[0]} (ID: {uid})\n"
-                f"Товар: {row[1]}\nСумма: {row[2]:.2f} {currency_label(row[3])}"
+                f"Товар: {row[1]}\nСумма: {row[2]:.2f} {currency_label(row[3])}\n"
+                f"📦 На складе осталось: {get_stock():.2f} голды"
             ),
             reply_markup=review_kb(oid)
         )
