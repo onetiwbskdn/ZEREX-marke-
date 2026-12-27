@@ -4,7 +4,7 @@ from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-BOT_TOKEN = "9083791160:AAG1fTxlCZwn6PSOeMUYqQqAazFBTHxwbe0"
+BOT_TOKEN = "9248496626:AAGsrjuIbyIvJTPs1aOkF7V1uxJjF2-udzk"
 ADMIN_GROUP_ID = -1005970546505
 ADMIN_IDS = {9094224169, 8666377784, 7642906793}
 
@@ -158,7 +158,7 @@ def text_menu(uid):
     u = get_user(uid)
     label = "Российские рубли" if u["currency"] == "RU" else "Белорусские рубли"
     return (
-        "ZYREX MARKET\n\n"
+        "SAINT MARKET\n\n"
         "Добро пожаловать! Выберите раздел:\n\n"
         f"Валюта: {label}\n"
         f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}"
@@ -178,7 +178,7 @@ async def cmd_start(message: types.Message):
         return
     uid = message.from_user.id
     ensure_user(uid, message.from_user.username or "")
-    await message.answer("ZYREX MARKET\n\nВыберите валюту:", reply_markup=currency_kb())
+    await message.answer("SAINT MARKET\n\nВыберите валюту:", reply_markup=currency_kb())
 
 @dp.message(Command("stop"))
 async def cmd_stop(message: types.Message):
