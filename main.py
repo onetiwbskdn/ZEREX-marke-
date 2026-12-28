@@ -4,7 +4,7 @@ from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-BOT_TOKEN = "9248496626:AAGsrjuIbyIvJTPs1aOkF7V1uxJjF2-udzk"
+BOT_TOKEN = "9221210865:AAG4X-is3O1uEFldVXFTOQLX9KvNGKRDQ-c"
 ADMIN_GROUP_ID = -1005970546505
 ADMIN_IDS = {9094224169, 8666377784, 7642906793}
 
@@ -34,7 +34,8 @@ cur.execute("""CREATE TABLE IF NOT EXISTS users(
     username TEXT,
     currency TEXT DEFAULT 'RU',
     balance_ru REAL DEFAULT 0,
-    balance_by REAL DEFAULT 0
+    balance_by REAL DEFAULT 0,
+    gold_balance REAL DEFAULT 0
 )""")
 cur.execute("""CREATE TABLE IF NOT EXISTS orders(
     oid TEXT PRIMARY KEY,
@@ -62,6 +63,12 @@ cur.execute("""CREATE TABLE IF NOT EXISTS bot_stock(
 cur.execute("INSERT OR IGNORE INTO bot_stock(id, gold) VALUES(1, 0)")
 conn.commit()
 
+try:
+    cur.execute("ALTER TABLE users ADD COLUMN gold_balance REAL DEFAULT 0")
+    conn.commit()
+except Exception:
+    pass
+
 def ensure_user(uid, username=""):
     cur.execute("SELECT uid FROM users WHERE uid=?", (uid,))
     if not cur.fetchone():
@@ -69,12 +76,12 @@ def ensure_user(uid, username=""):
         conn.commit()
 
 def get_user(uid):
-    cur.execute("SELECT currency, balance_ru, balance_by FROM users WHERE uid=?", (uid,))
+    cur.execute("SELECT currency, balance_ru, balance_by, gold_balance FROM users WHERE uid=?", (uid,))
     row = cur.fetchone()
     if not row:
         ensure_user(uid)
-        row = ("RU", 0.0, 0.0)
-    return {"currency": row[0], "balance_ru": row[1], "balance_by": row[2]}
+        row = ("RU", 0.0, 0.0, 0.0)
+    return {"currency": row[0], "balance_ru": row[1], "balance_by": row[2], "gold_balance": row[3]}
 
 def set_currency(uid, code):
     cur.execute("UPDATE users SET currency=? WHERE uid=?", (code, uid))
@@ -90,6 +97,14 @@ def update_balance(uid, amount):
         cur.execute("UPDATE users SET balance_ru = balance_ru + ? WHERE uid=?", (amount, uid))
     else:
         cur.execute("UPDATE users SET balance_by = balance_by + ? WHERE uid=?", (amount, uid))
+    conn.commit()
+
+def get_gold_balance(uid):
+    return get_user(uid)["gold_balance"]
+
+def update_gold_balance(uid, amount):
+    ensure_user(uid)
+    cur.execute("UPDATE users SET gold_balance = gold_balance + ? WHERE uid=?", (amount, uid))
     conn.commit()
 
 def get_stock():
@@ -161,7 +176,8 @@ def text_menu(uid):
         "SAINT MARKET\n\n"
         "Добро пожаловать! Выберите раздел:\n\n"
         f"Валюта: {label}\n"
-        f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}"
+        f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
+        f"Голда на балансе: {u['gold_balance']:.2f}"
     )
 
 @dp.message(Command("start"))
@@ -239,7 +255,7 @@ async def cmd_reset(message: types.Message):
         return
     if message.from_user.id not in ADMIN_IDS:
         return
-    cur.execute("UPDATE users SET balance_ru=0, balance_by=0")
+    cur.execute("UPDATE users SET balance_ru=0, balance_by=0, gold_balance=0")
     cur.execute("UPDATE bot_stock SET gold=0 WHERE id=1")
     conn.commit()
     await message.answer("✅ Все балансы и склад обнулены.")
@@ -315,7 +331,6 @@ async def cb_handler(callback: types.CallbackQuery):
             await callback.answer("На складе недостаточно голды. Ожидайте пополнения.", show_alert=True)
             return
 
-        update_stock(-gold)
         oid = next_oid()
         cur.execute(
             "INSERT INTO orders(oid, uid, username, type, item, amount, price, currency, status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -336,7 +351,8 @@ async def cb_handler(callback: types.CallbackQuery):
         label = "Российские рубли" if u["currency"] == "RU" else "Белорусские рубли"
         text = (
             f"👤 Профиль\n\nID: {uid}\nUsername: @{callback.from_user.username or 'нет'}\n"
-            f"Валюта: {label}\nБаланс: {get_balance(uid):.2f} {currency_label(u['currency'])}"
+            f"Валюта: {label}\nБаланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
+            f"Голда на балансе: {u['gold_balance']:.2f}"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Изменить валюту", callback_data="change_currency")],
@@ -355,8 +371,11 @@ async def cb_handler(callback: types.CallbackQuery):
         await callback.answer()
 
     elif data == "withdraw":
+        bal = get_gold_balance(uid)
         await callback.message.edit_text(
-            f"💸 Вывод Голды\n\nМинимум — {WITHDRAW_MIN_GOLD} голды.\n\nНапишите количество голды (от {WITHDRAW_MIN_GOLD}):",
+            f"💸 Вывод Голды\n\nМинимум — {WITHDRAW_MIN_GOLD} голды.\n"
+            f"Ваш баланс голды: {bal:.2f}\n\n"
+            f"Напишите количество голды (от {WITHDRAW_MIN_GOLD}):",
             reply_markup=back_kb("main_menu")
         )
         waiting_withdraw.add(uid)
@@ -402,7 +421,6 @@ async def text_handler(message: types.Message):
         if get_stock() < gold:
             await message.answer("❌ На складе недостаточно голды.")
             return
-        update_stock(-gold)
         oid = next_oid()
         cur.execute(
             "INSERT INTO orders(oid, uid, username, type, item, amount, price, currency, status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -424,7 +442,13 @@ async def text_handler(message: types.Message):
             if not txt.isdigit() or int(txt) < WITHDRAW_MIN_GOLD:
                 await message.answer(f"Введите число от {WITHDRAW_MIN_GOLD}.")
                 return
-            withdraw_step[uid]["amount"] = int(txt)
+            amount = int(txt)
+            if get_gold_balance(uid) < amount:
+                await message.answer("❌ Недостаточно голды на балансе.")
+                waiting_withdraw.discard(uid)
+                withdraw_step.pop(uid, None)
+                return
+            withdraw_step[uid]["amount"] = amount
             withdraw_step[uid]["step"] = "pattern"
             await message.answer("Введите паттерн оружия:")
         elif step == "pattern":
@@ -449,15 +473,15 @@ async def photo_handler(message: types.Message):
         cur.execute("UPDATE orders SET receipt=?, status='pending' WHERE oid=?", (file_id, oid))
         conn.commit()
         await message.answer("✅ Скриншот чека получен. С вами скоро свяжется админ.", reply_markup=main_menu_kb())
-        cur.execute("SELECT username, item, price, currency FROM orders WHERE oid=?", (oid,))
+        cur.execute("SELECT username, item, amount, price, currency FROM orders WHERE oid=?", (oid,))
         row = cur.fetchone()
         await bot.send_photo(
             ADMIN_GROUP_ID,
             file_id,
             caption=(
                 f"🛒 ЗАКАЗ {oid}\nПользователь: @{row[0]} (ID: {uid})\n"
-                f"Товар: {row[1]}\nСумма: {row[2]:.2f} {currency_label(row[3])}\n"
-                f"📦 На складе осталось: {get_stock():.2f} голды"
+                f"Товар: {row[1]}\nСумма: {row[3]:.2f} {currency_label(row[4])}\n"
+                f"📦 На складе: {get_stock():.2f} голды"
             ),
             reply_markup=review_kb(oid)
         )
@@ -466,6 +490,10 @@ async def photo_handler(message: types.Message):
     if uid in waiting_withdraw and withdraw_step.get(uid, {}).get("step") == "photo":
         w = withdraw_step.pop(uid)
         waiting_withdraw.discard(uid)
+        if get_gold_balance(uid) < w["amount"]:
+            await message.answer("❌ Недостаточно голды на балансе.")
+            return
+        update_gold_balance(uid, -w["amount"])
         await message.answer("✅ Заявка на вывод отправлена. С вами скоро свяжется админ.", reply_markup=main_menu_kb())
         await bot.send_photo(
             ADMIN_GROUP_ID,
@@ -497,24 +525,26 @@ async def handle_decision(callback: types.CallbackQuery):
         return
 
     action, oid = data.split("_", 1)
-    cur.execute("SELECT uid, status FROM orders WHERE oid=?", (oid,))
+    cur.execute("SELECT uid, amount, status FROM orders WHERE oid=?", (oid,))
     row = cur.fetchone()
     if not row:
         await callback.answer("Заказ не найден")
         return
-    uid, status = row
+    uid, amount, status = row
     if status != "pending":
         await callback.answer("Уже обработан")
         return
     if action == "accept":
         cur.execute("UPDATE orders SET status='approved' WHERE oid=?", (oid,))
+        update_gold_balance(uid, amount)
+        update_stock(-amount)
         conn.commit()
         try:
-            await bot.send_message(uid, f"✅ Заказ {oid} подтверждён. Ожидайте выдачу.")
+            await bot.send_message(uid, f"✅ Заказ {oid} подтверждён. Начислено {amount:.0f} голды на баланс.")
         except Exception:
             pass
         await callback.message.edit_reply_markup(reply_markup=None)
-        await callback.message.reply(f"Заказ {oid} ПОДТВЕРЖДЁН")
+        await callback.message.reply(f"Заказ {oid} ПОДТВЕРЖДЁН. Начислено {amount:.0f} голды пользователю {uid}.")
     else:
         cur.execute("UPDATE orders SET status='cancelled' WHERE oid=?", (oid,))
         conn.commit()
