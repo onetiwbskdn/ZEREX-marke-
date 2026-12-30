@@ -1,0 +1,2 @@
+import os
+EXAMPLE_PHOTO = "example.jpg" if os.path.exists("example.jpg") else ("example.png" if os.path.exists("example.png") else None)
