@@ -1,19 +1,23 @@
 import asyncio
 import sqlite3
+import os
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 
-BOT_TOKEN = "9221210865:AAG4X-is3O1uEFldVXFTOQLX9KvNGKRDQ-c"
+BOT_TOKEN = "8631472833:AAHzjHOK58r7xaaJy_vcwA-ak2PvuVCLd9o"
 ADMIN_GROUP_ID = -1005970546505
 ADMIN_IDS = {9094224169, 8666377784, 7642906793}
 
 CARD_NUMBER = "9112 3800 5449 9365"
 CARD_HOLDER = "Анджелика Михайловна Эчмочпочмакова"
 
-PRICE_50_RU = 48.0
-PRICE_50_BY = 5.50
+PRICE_PER_100_RU = 220.0
+PRICE_PER_100_BY = 8.0
 WITHDRAW_MIN_GOLD = 20
+FEE_PERCENT = 20
+
+EXAMPLE_PHOTO = "example.jpg" if os.path.exists("example.jpg") else ("example.png" if os.path.exists("example.png") else None)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -76,27 +80,15 @@ def ensure_user(uid, username=""):
         conn.commit()
 
 def get_user(uid):
-    cur.execute("SELECT currency, balance_ru, balance_by, gold_balance FROM users WHERE uid=?", (uid,))
+    cur.execute("SELECT currency, gold_balance FROM users WHERE uid=?", (uid,))
     row = cur.fetchone()
     if not row:
         ensure_user(uid)
-        row = ("RU", 0.0, 0.0, 0.0)
-    return {"currency": row[0], "balance_ru": row[1], "balance_by": row[2], "gold_balance": row[3]}
+        row = ("RU", 0.0)
+    return {"currency": row[0], "gold_balance": row[1]}
 
 def set_currency(uid, code):
     cur.execute("UPDATE users SET currency=? WHERE uid=?", (code, uid))
-    conn.commit()
-
-def get_balance(uid):
-    u = get_user(uid)
-    return u["balance_ru"] if u["currency"] == "RU" else u["balance_by"]
-
-def update_balance(uid, amount):
-    u = get_user(uid)
-    if u["currency"] == "RU":
-        cur.execute("UPDATE users SET balance_ru = balance_ru + ? WHERE uid=?", (amount, uid))
-    else:
-        cur.execute("UPDATE users SET balance_by = balance_by + ? WHERE uid=?", (amount, uid))
     conn.commit()
 
 def get_gold_balance(uid):
@@ -125,8 +117,8 @@ def next_tid():
     return f"TKT{cur.fetchone()[0]+1:04d}"
 
 def price_for_gold(gold, code):
-    base = PRICE_50_RU if code == "RU" else PRICE_50_BY
-    return round(gold * base / 50.0, 2)
+    base = PRICE_PER_100_RU if code == "RU" else PRICE_PER_100_BY
+    return round(gold * base / 100.0, 2)
 
 def currency_label(code):
     return "руб. РФ" if code == "RU" else "бел. руб."
@@ -143,8 +135,8 @@ def catalog_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="50 голды", callback_data="gold_50"),
          InlineKeyboardButton(text="100 голды", callback_data="gold_100")],
-        [InlineKeyboardButton(text="200 голды", callback_data="gold_200"),
-         InlineKeyboardButton(text="500 голды", callback_data="gold_500")],
+        [InlineKeyboardButton(text="150 голды", callback_data="gold_150"),
+         InlineKeyboardButton(text="200 голды", callback_data="gold_200")],
         [InlineKeyboardButton(text="✏️ Своё количество", callback_data="gold_custom")],
         [InlineKeyboardButton(text="◀️ Назад", callback_data="main_menu")],
     ])
@@ -176,8 +168,7 @@ def text_menu(uid):
         "SAINT MARKET\n\n"
         "Добро пожаловать! Выберите раздел:\n\n"
         f"Валюта: {label}\n"
-        f"Баланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
-        f"Голда на балансе: {u['gold_balance']:.2f}"
+        f"Баланс голды: {u['gold_balance']:.2f}"
     )
 
 @dp.message(Command("start"))
@@ -255,10 +246,10 @@ async def cmd_reset(message: types.Message):
         return
     if message.from_user.id not in ADMIN_IDS:
         return
-    cur.execute("UPDATE users SET balance_ru=0, balance_by=0, gold_balance=0")
+    cur.execute("UPDATE users SET gold_balance=0")
     cur.execute("UPDATE bot_stock SET gold=0 WHERE id=1")
     conn.commit()
-    await message.answer("✅ Все балансы и склад обнулены.")
+    await message.answer("✅ Все балансы голды и склад обнулены.")
 
 @dp.message(Command("stats"))
 async def cmd_stats(message: types.Message):
@@ -305,8 +296,8 @@ async def cb_handler(callback: types.CallbackQuery):
             "🛒 Каталог — Купить Голду\n\n"
             f"50 голды — {price_for_gold(50, u['currency']):.2f} {label}\n"
             f"100 голды — {price_for_gold(100, u['currency']):.2f} {label}\n"
-            f"200 голды — {price_for_gold(200, u['currency']):.2f} {label}\n"
-            f"500 голды — {price_for_gold(500, u['currency']):.2f} {label}\n\n"
+            f"150 голды — {price_for_gold(150, u['currency']):.2f} {label}\n"
+            f"200 голды — {price_for_gold(200, u['currency']):.2f} {label}\n\n"
             "Выберите пакет:"
         )
         await callback.message.edit_text(text, reply_markup=catalog_kb())
@@ -320,7 +311,9 @@ async def cb_handler(callback: types.CallbackQuery):
 
         if code == "custom":
             waiting_custom_gold.add(uid)
-            await callback.message.edit_text("Введите количество голды (целое число):", reply_markup=back_kb("catalog"))
+            await callback.message.edit_text(
+                f"Введите количество голды (целое число, минимум {WITHDRAW_MIN_GOLD}):",
+                reply_markup=back_kb("catalog"))
             await callback.answer()
             return
 
@@ -351,8 +344,8 @@ async def cb_handler(callback: types.CallbackQuery):
         label = "Российские рубли" if u["currency"] == "RU" else "Белорусские рубли"
         text = (
             f"👤 Профиль\n\nID: {uid}\nUsername: @{callback.from_user.username or 'нет'}\n"
-            f"Валюта: {label}\nБаланс: {get_balance(uid):.2f} {currency_label(u['currency'])}\n"
-            f"Голда на балансе: {u['gold_balance']:.2f}"
+            f"Валюта: {label}\n"
+            f"Баланс голды: {u['gold_balance']:.2f}"
         )
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Изменить валюту", callback_data="change_currency")],
@@ -373,8 +366,10 @@ async def cb_handler(callback: types.CallbackQuery):
     elif data == "withdraw":
         bal = get_gold_balance(uid)
         await callback.message.edit_text(
-            f"💸 Вывод Голды\n\nМинимум — {WITHDRAW_MIN_GOLD} голды.\n"
-            f"Ваш баланс голды: {bal:.2f}\n\n"
+            f"💸 Вывод Голды\n\n"
+            f"Ваш баланс голды: {bal:.2f}\n"
+            f"Минимум — {WITHDRAW_MIN_GOLD} голды.\n"
+            f"Комиссия — {FEE_PERCENT}%.\n\n"
             f"Напишите количество голды (от {WITHDRAW_MIN_GOLD}):",
             reply_markup=back_kb("main_menu")
         )
@@ -412,8 +407,8 @@ async def text_handler(message: types.Message):
     if uid in waiting_custom_gold and txt.isdigit():
         waiting_custom_gold.discard(uid)
         gold = int(txt)
-        if gold < 1:
-            await message.answer("Некорректное количество.", reply_markup=back_kb("catalog"))
+        if gold < WITHDRAW_MIN_GOLD:
+            await message.answer(f"Минимум — {WITHDRAW_MIN_GOLD} голды.", reply_markup=back_kb("catalog"))
             return
         u = get_user(uid)
         cur_code = u["currency"]
@@ -443,22 +438,31 @@ async def text_handler(message: types.Message):
                 await message.answer(f"Введите число от {WITHDRAW_MIN_GOLD}.")
                 return
             amount = int(txt)
-            if get_gold_balance(uid) < amount:
-                await message.answer("❌ Недостаточно голды на балансе.")
+            bal = get_gold_balance(uid)
+            if bal < amount:
+                await message.answer(
+                    f"❌ Недостаточно голды на балансе.\nУ тебя: {bal:.2f}, запрошено: {amount}."
+                )
                 waiting_withdraw.discard(uid)
                 withdraw_step.pop(uid, None)
                 return
             withdraw_step[uid]["amount"] = amount
-            withdraw_step[uid]["step"] = "pattern"
-            await message.answer("Введите паттерн оружия:")
-        elif step == "pattern":
-            withdraw_step[uid]["pattern"] = txt
-            withdraw_step[uid]["step"] = "weapon"
-            await message.answer("Введите название оружия:")
-        elif step == "weapon":
-            withdraw_step[uid]["weapon"] = txt
             withdraw_step[uid]["step"] = "photo"
-            await message.answer("Отправьте фото аватарки:")
+            await message.answer(
+                "📸 Выстави оружие на рынок и пришли скриншот, как на примере:\n\n"
+                "На скриншоте должно быть видно:\n"
+                "• Оружие\n"
+                "• Наклейку\n"
+                "• Твой аватар"
+            )
+            if EXAMPLE_PHOTO:
+                try:
+                    await bot.send_photo(uid, FSInputFile(EXAMPLE_PHOTO),
+                                         caption="Пример скриншота: оружие, наклейка, аватар.")
+                except Exception:
+                    await message.answer("Картинка-пример не загружена.")
+            else:
+                await message.answer("Картинка-пример не загружена.")
         return
 
 @dp.message(lambda m: m.chat.type == "private" and m.photo is not None)
@@ -493,14 +497,21 @@ async def photo_handler(message: types.Message):
         if get_gold_balance(uid) < w["amount"]:
             await message.answer("❌ Недостаточно голды на балансе.")
             return
-        update_gold_balance(uid, -w["amount"])
-        await message.answer("✅ Заявка на вывод отправлена. С вами скоро свяжется админ.", reply_markup=main_menu_kb())
+        amount = w["amount"]
+        update_gold_balance(uid, -amount)
+        net = round(amount * (100 - FEE_PERCENT) / 100.0, 2)
+        await message.answer(
+            f"✅ Заявка на вывод {amount} голды отправлена. С вами скоро свяжется админ.",
+            reply_markup=main_menu_kb()
+        )
         await bot.send_photo(
             ADMIN_GROUP_ID,
             file_id,
             caption=(
                 f"💸 ЗАЯВКА НА ВЫВОД ГОЛДЫ\nПользователь: @{message.from_user.username or 'без_username'} (ID: {uid})\n"
-                f"Количество: {w['amount']}\nПаттерн: {w['pattern']}\nОружие: {w['weapon']}"
+                f"Количество: {amount}\n"
+                f"Комиссия {FEE_PERCENT}% (на нас): {amount - net:.2f}\n"
+                f"Выдать игроку: {net:.2f} голды"
             ),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="✅ Принять", callback_data=f"accept_wd_{uid}")],
